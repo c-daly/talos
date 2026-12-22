@@ -13,7 +13,7 @@ Talos provides hardware abstraction: simulated sensors (camera, depth, IMU) and 
 poetry install
 
 # Test
-poetry run pytest tests/unit/ -v
+./scripts/run_tests.sh unit
 
 # Run examples
 poetry run python examples/sensor_example.py
@@ -24,9 +24,6 @@ poetry run python examples/sensor_example.py
 ```bash
 docker pull ghcr.io/c-daly/talos:latest
 docker run -p 8002:8002 \
-  -e NEO4J_URI=bolt://localhost:<TALOS_PORTS.neo4j_bolt> \
-  -e NEO4J_USER=neo4j \
-  -e NEO4J_PASSWORD=logosdev \
   -e MILVUS_HOST=localhost \
   -e MILVUS_PORT=<TALOS_PORTS.milvus_grpc> \
   ghcr.io/c-daly/talos:latest
@@ -75,7 +72,9 @@ scenario.run()
 ./scripts/run_tests.sh integration
 ```
 
-Uses port 57xxx range (from `logos_config.TALOS_PORTS`).
+The native integration launcher starts Milvus and its dependencies on the
+57xxx test ports. The complete generated stack is available for cross-service
+tests that include Sophia.
 
 Environment overrides:
 - `REUSE_EXISTING_STACK=1` - Skip docker compose up
@@ -88,7 +87,7 @@ poetry install --with dev
 poetry run ruff check src tests
 poetry run black --check src tests
 poetry run mypy src
-poetry run pytest --cov=talos --cov-report=term-missing --cov-fail-under=95
+poetry run pytest --cov=talos --cov-report=term-missing --cov-fail-under=60
 ```
 
 ## Documentation

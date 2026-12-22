@@ -1,41 +1,17 @@
 """End-to-end scenario tests for complete Talos workflows.
 
-These tests combine multiple components (sensors, actuators, executor, telemetry)
-to validate complete workflows with real services where available.
-
-Skip conditions (talos#31):
-- All tests: @pytest.mark.skipif(not neo4j_available(), ...) — skips when Neo4j
-  cannot be reached. In CI, Neo4j must be provided via Docker service.
+These tests combine sensors, actuators and telemetry to validate the local
+simulated body workflows.
 """
 
 import pytest
 
-from talos.env import get_neo4j_config
 from talos.scenarios.pick_and_place import PickAndPlaceScenario
-from talos.executor import ExecutorShim, PlanNode, ActionType
 from talos.telemetry import EventType
 
 
 # Integration test marker
 pytestmark = pytest.mark.integration
-
-
-def neo4j_available() -> bool:
-    """Check if Neo4j is available for testing."""
-    try:
-        from neo4j import GraphDatabase
-
-        config = get_neo4j_config()
-
-        driver = GraphDatabase.driver(
-            config["uri"], auth=(config["user"], config["password"])
-        )
-        with driver.session() as session:
-            session.run("RETURN 1")
-        driver.close()
-        return True
-    except Exception:
-        return False
 
 
 @pytest.fixture
@@ -93,46 +69,6 @@ def test_sensor_reading_to_planning_execution_loop(
     # Verify actuator state changed
     state = scenario.get_state()
     assert len(state["action_history"]) > 0
-
-
-@pytest.mark.skipif(not neo4j_available(), reason="Neo4j not available")
-def test_executor_feedback_replanning_flow() -> None:
-    """Test executor feedback → replanning flow."""
-    config = get_neo4j_config()
-
-    executor = ExecutorShim(config["uri"], config["user"], config["password"])
-    executor.clear_database()
-
-    try:
-        # Initial plan: grasp object
-        plan1 = PlanNode(node_id="plan_001", action_type=ActionType.GRASP, target="cup")
-        result1 = executor.execute_plan_node(plan1)
-
-        assert result1["success"]
-        assert result1["state"]["grasped"]
-
-        # Get feedback from executor
-        cup_state = executor.get_object_state("cup")
-        assert cup_state is not None
-        assert cup_state["grasped"]
-
-        # Replan based on feedback: release object
-        plan2 = PlanNode(
-            node_id="plan_002", action_type=ActionType.RELEASE, target="cup"
-        )
-        result2 = executor.execute_plan_node(plan2)
-
-        assert result2["success"]
-        assert not result2["state"]["grasped"]
-
-        # Verify replanning worked
-        cup_state_after = executor.get_object_state("cup")
-        assert cup_state_after is not None
-        assert not cup_state_after["grasped"]
-
-    finally:
-        executor.clear_database()
-        executor.close()
 
 
 def test_telemetry_streaming_during_operation(
@@ -244,64 +180,6 @@ def test_resource_cleanup_after_scenario(
     # Verify telemetry accessible
     assert scenario.telemetry.is_enabled()
     assert scenario.telemetry.get_event_count() > 0
-
-
-@pytest.mark.skipif(not neo4j_available(), reason="Neo4j not available")
-def test_complete_workflow_with_neo4j() -> None:
-    """Test complete workflow with Neo4j integration."""
-    config = get_neo4j_config()
-
-    # Create scenario and executor
-    scenario = PickAndPlaceScenario()
-    executor = ExecutorShim(config["uri"], config["user"], config["password"])
-    executor.clear_database()
-
-    try:
-        # Step 1: Sense (read sensors)
-        camera_frame = scenario.camera.read()
-        assert camera_frame is not None
-
-        # Step 2: Plan (execute scenario steps)
-        scenario.move_to_object("cup")
-        scenario.grasp_object("cup")
-
-        # Step 3: Execute (apply to Neo4j via executor)
-        grasp_plan = PlanNode(
-            node_id="e2e_001", action_type=ActionType.GRASP, target="cup"
-        )
-        result = executor.execute_plan_node(grasp_plan)
-
-        assert result["success"]
-
-        # Step 4: Verify state in Neo4j
-        cup_state = executor.get_object_state("cup")
-        assert cup_state is not None
-        assert cup_state["grasped"]
-
-        # Step 5: Continue workflow
-        scenario.move_to_location("shelf")
-        move_plan = PlanNode(
-            node_id="e2e_002", action_type=ActionType.MOVE_TO, target="shelf"
-        )
-        executor.execute_plan_node(move_plan)
-
-        location = executor.get_robot_location()
-        assert location == "shelf"
-
-        # Step 6: Complete and verify
-        scenario.release_object()
-        release_plan = PlanNode(
-            node_id="e2e_003", action_type=ActionType.RELEASE, target="cup"
-        )
-        executor.execute_plan_node(release_plan)
-
-        cup_state_final = executor.get_object_state("cup")
-        assert cup_state_final is not None
-        assert not cup_state_final["grasped"]
-
-    finally:
-        executor.clear_database()
-        executor.close()
 
 
 def test_multi_object_workflow(pick_and_place_scenario: PickAndPlaceScenario) -> None:

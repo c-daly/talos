@@ -24,9 +24,9 @@ the same command with `down`.
 
 ### Services
 
-Talos requires:
-- **Neo4j** (host ports from `TALOS_PORTS`) - Knowledge graph storage
-- **Milvus** (host ports from `TALOS_PORTS`) - Vector similarity search
+Talos's native integration tests require Milvus for vector similarity search.
+The full generated stack also contains infrastructure for connected services,
+including Neo4j for Sophia.
 
 ### Port Allocation
 
@@ -52,7 +52,7 @@ Talos uses the 57xxx host port range for its generated test stack.
 ```
 
 The script will:
-1. Start the Neo4j + Milvus stack
+1. Start Milvus and its supporting etcd and MinIO services
 2. Wait for all services to be healthy
 3. Run pytest with the specified arguments
 4. Clean up containers on exit

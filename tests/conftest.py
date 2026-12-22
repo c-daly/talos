@@ -10,7 +10,7 @@ tests MUST be added. Talos should:
   - Receive plan execution instructions from Sophia
   - Execute actions via sensor/actuator interfaces
   - Report execution results back to Sophia
-  - NOT connect directly to Neo4j/Milvus (Sophia owns the world model)
+  - Leave cognitive graph persistence to Sophia and retain Talos's Milvus support
 
 When real functionality is added, ensure integration tests cover the Sophia
 communication protocol and all sensor/actuator abstractions.

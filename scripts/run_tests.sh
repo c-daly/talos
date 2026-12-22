@@ -5,7 +5,7 @@
 #
 # Commands:
 #   unit        - Fast tests, no services needed
-#   integration - Requires Neo4j + Milvus (starts services)
+#   integration - Requires Milvus (starts services)
 #   e2e         - Uses integration stack (Talos has no dedicated e2e suite yet)
 #   all         - Run all tests
 #

@@ -12,7 +12,7 @@ COMPOSE_CMD=${COMPOSE_CMD:-"docker compose"}
 COMPOSE_FILE=${COMPOSE_FILE:-"$DEFAULT_COMPOSE_FILE"}
 HEALTH_TIMEOUT=${HEALTH_TIMEOUT:-180}
 PORTS_TO_CHECK=()
-SERVICES=("neo4j" "milvus")
+SERVICES=("milvus")
 KEEP_STACK_RUNNING=${KEEP_STACK_RUNNING:-0}
 REUSE_EXISTING_STACK=${REUSE_EXISTING_STACK:-0}
 RUN_TESTS=${RUN_TESTS:-1}
@@ -34,13 +34,9 @@ error() {
 
 # Published test ports. Explicit environment values are supported when using
 # COMPOSE_FILE to select a different stack.
-NEO4J_HTTP_PORT_DEFAULT=${TALOS_TEST_NEO4J_HTTP_PORT:-${NEO4J_HTTP_PORT:-57474}}
-NEO4J_BOLT_PORT_DEFAULT=${TALOS_TEST_NEO4J_BOLT_PORT:-${NEO4J_BOLT_PORT:-57687}}
 MILVUS_PORT_DEFAULT=${TALOS_TEST_MILVUS_PORT:-${MILVUS_PORT:-57530}}
 MILVUS_METRICS_PORT_DEFAULT=${TALOS_TEST_MILVUS_METRICS_PORT:-${MILVUS_METRICS_PORT:-57091}}
 PORTS_TO_CHECK=(
-  "${NEO4J_HTTP_PORT_DEFAULT}:Neo4j HTTP"
-  "${NEO4J_BOLT_PORT_DEFAULT}:Neo4j Bolt"
   "${MILVUS_PORT_DEFAULT}:Milvus gRPC"
   "${MILVUS_METRICS_PORT_DEFAULT}:Milvus Metrics"
 )
@@ -163,7 +159,7 @@ if [[ "$REUSE_EXISTING_STACK" != "1" ]]; then
     fi
   done
 
-  info "Starting Neo4j + Milvus via $COMPOSE_CMD -f $COMPOSE_FILE"
+  info "Starting Milvus via $COMPOSE_CMD -f $COMPOSE_FILE"
   if ! $COMPOSE_CMD -f "$COMPOSE_FILE" up -d "${SERVICES[@]}"; then
     error "Failed to start services"
     $COMPOSE_CMD -f "$COMPOSE_FILE" logs --tail=200 || true
@@ -192,14 +188,7 @@ for service in "${SERVICES[@]}"; do
   fi
 done
 
-if [[ -z "${NEO4J_URI:-}" ]]; then
-  NEO4J_BOLT_PORT=${NEO4J_BOLT_PORT:-$(published_port neo4j 7687)}
-  export NEO4J_BOLT_PORT
-  export NEO4J_URI="bolt://localhost:${NEO4J_BOLT_PORT}"
-fi
 MILVUS_PORT=${MILVUS_PORT:-$(published_port milvus 19530)}
-export NEO4J_USER=${NEO4J_USER:-"neo4j"}
-export NEO4J_PASSWORD=${NEO4J_PASSWORD:-"logosdev"}
 export MILVUS_HOST=${MILVUS_HOST:-"localhost"}
 export MILVUS_PORT
 # Readiness is already checked inside the container. A custom stack may omit
