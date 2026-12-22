@@ -268,3 +268,36 @@ def test_stalled_body_command_has_independent_timeout() -> None:
             finish.set()
             emb.close()
             thread.join(2)
+
+
+def test_stream_can_use_high_socket_descriptor(monkeypatch: pytest.MonkeyPatch) -> None:
+    fcntl = pytest.importorskip("fcntl")
+    resource = pytest.importorskip("resource")
+    limit, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if 0 <= limit <= 1024:
+        pytest.skip("descriptor limit does not allow a high socket descriptor")
+    original_connect = socket.create_connection
+
+    def high_descriptor(*args: Any, **kwargs: Any) -> socket.socket:
+        with original_connect(*args, **kwargs) as original:
+            descriptor = fcntl.fcntl(original.fileno(), fcntl.F_DUPFD, 1024)
+        return socket.socket(fileno=descriptor)
+
+    monkeypatch.setattr(socket, "create_connection", high_descriptor)
+    sim = FakeSim()
+    emb = SocketEmbodiment("127.0.0.1", sim.port)
+    try:
+        emb.connect()
+        assert emb._sock is not None and emb._sock.fileno() >= 1024
+        deadline = time.monotonic() + 2
+        while emb.read().sim_time != 1.0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert emb.read().sim_time == 1.0
+        emb.command({"cmd_vel": [0.5, 0.0]})
+        deadline = time.monotonic() + 2
+        while not sim.received and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert sim.received[0]["cmd_vel"] == [0.5, 0.0]
+    finally:
+        emb.close()
+        sim.srv.close()

@@ -1,6 +1,6 @@
 from __future__ import annotations
 import json
-import select
+import selectors
 import socket
 import threading
 import time
@@ -55,24 +55,25 @@ class SocketEmbodiment:
         self, sock: socket.socket, buffer: bytearray, deadline: float | None = None
     ) -> bytes:
         """Retain partial lines and use independent read and write deadlines."""
-        while b"\n" not in buffer:
-            if self._stop.is_set():
-                raise EOFError("body stream closed")
-            wait = 0.2
-            if deadline is not None:
-                wait = min(wait, deadline - time.monotonic())
-                if wait <= 0:
-                    raise TimeoutError("body manifest timed out")
-            readable, _, _ = select.select([sock], [], [], wait)
-            if not readable:
-                continue
-            try:
-                chunk = sock.recv(65536)
-            except BlockingIOError:
-                continue
-            if not chunk:
-                raise EOFError("body stream closed")
-            buffer.extend(chunk)
+        with selectors.DefaultSelector() as selector:
+            selector.register(sock, selectors.EVENT_READ)
+            while b"\n" not in buffer:
+                if self._stop.is_set():
+                    raise EOFError("body stream closed")
+                wait = 0.2
+                if deadline is not None:
+                    wait = min(wait, deadline - time.monotonic())
+                    if wait <= 0:
+                        raise TimeoutError("body manifest timed out")
+                if not selector.select(wait):
+                    continue
+                try:
+                    chunk = sock.recv(65536)
+                except BlockingIOError:
+                    continue
+                if not chunk:
+                    raise EOFError("body stream closed")
+                buffer.extend(chunk)
         line, _, rest = buffer.partition(b"\n")
         buffer[:] = rest
         return bytes(line)
@@ -132,20 +133,19 @@ class SocketEmbodiment:
         if not self._send_lock.acquire(timeout=self._timeout):
             raise TimeoutError("another body command is still sending")
         try:
-            while data:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError("body command timed out")
-                _, writable, _ = select.select([], [sock], [], remaining)
-                if not writable:
-                    raise TimeoutError("body command timed out")
-                try:
-                    sent = sock.send(data)
-                except BlockingIOError:
-                    continue
-                if sent == 0:
-                    raise ConnectionError("body command stream closed")
-                data = data[sent:]
+            with selectors.DefaultSelector() as selector:
+                selector.register(sock, selectors.EVENT_WRITE)
+                while data:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not selector.select(remaining):
+                        raise TimeoutError("body command timed out")
+                    try:
+                        sent = sock.send(data)
+                    except BlockingIOError:
+                        continue
+                    if sent == 0:
+                        raise ConnectionError("body command stream closed")
+                    data = data[sent:]
         except (OSError, ValueError) as exc:
             # A partial line may already have reached the peer. End the session.
             with self._lock:
