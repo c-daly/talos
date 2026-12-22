@@ -1,142 +1,134 @@
-import threading
+"""Test the client against an independently implemented wire endpoint."""
+
 from collections.abc import Iterator
+import json
+import socketserver
+import threading
 from typing import Any
 
 import pytest
 
 from talos.embodiment.bounded_session import BodyUnavailable, BoundedBodySession
-from talos.embodiment.skala_gateway import Gateway, SkalaGym
 
 
-class Gym:
+MANIFEST = {
+    "type": "manifest",
+    "exchange": "bounded-v1",
+    "entity_id": "body-session",
+    "kind": "body",
+    "world_frame": "body",
+    "clock": "realtime",
+    "sensors": [{"name": "sample", "dtype": "float32", "shape": [1], "rate_hz": 1}],
+    "actuators": [
+        {"name": "pulse", "dtype": "float32", "shape": [1], "low": [-1], "high": [1]}
+    ],
+}
+
+
+class Endpoint(socketserver.TCPServer):
     def __init__(self) -> None:
-        self.running = False
-        self.sequence = 0
-        self.capture = 0.0
-        self.commands: list[dict[str, Any]] = []
-        self.stopped = threading.Event()
-        self.stale = False
-        self.lose_feedback = False
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.requests: list[dict[str, Any]] = []
+        self.failure = ""
 
-    def request(self, path: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
-        if path == "start":
-            self.running = True
-            self.sequence = 0
-            return {"session": "private-token"}
-        if path == "stop":
-            assert data is not None
-            assert data["session"] == "private-token"
-            self.running = False
-            self.stopped.set()
-            return {}
-        if path == "action":
-            assert data is not None
-            assert data["session"] == "private-token"
-            assert data["sequence"] == self.sequence + 1
-            self.commands.append(data)
-            self.sequence += 1
-            if self.lose_feedback:
-                self.stale = True
-        if not self.stale:
-            self.capture += 0.2
-        return {
-            "ready": True,
-            "running": self.running,
-            "last_sequence": self.sequence,
-            "scan": [1.5] * 36,
-            "scan_time": self.capture,
-            "time": self.capture + (1.0 if self.stale else 0.05),
-            "pose": [20, 30, 40],
-            "scenario": "private-world",
-            "settled": True,
-            "command_elapsed": 0.7,
-        }
+
+class Handler(socketserver.StreamRequestHandler):
+    server: Endpoint
+
+    def send(self, message: dict[str, Any]) -> None:
+        self.wfile.write(json.dumps(message).encode() + b"\n")
+
+    def handle(self) -> None:
+        self.send(MANIFEST)
+        for line in self.rfile:
+            request = json.loads(line)
+            self.server.requests.append(request)
+            capture = float(len(self.server.requests) * 2)
+            reply = {
+                "type": "result",
+                "entity_id": request["entity_id"],
+                "request_id": request["request_id"],
+                "status": "ok",
+                "observation": {"sample": [1.5], "extra": "not advertised"},
+                "capture_time": capture,
+                "body_time": capture + 0.05,
+            }
+            if request["type"] == "cmd":
+                reply.update(
+                    before={
+                        "observation": {"sample": [1.0], "extra": "not advertised"},
+                        "capture_time": capture - 1,
+                        "body_time": capture - 0.95,
+                    },
+                    settled=True,
+                    command_elapsed=0.5,
+                )
+            if self.server.failure == "eof":
+                return
+            if self.server.failure == "mismatch":
+                reply["request_id"] += 1
+            if self.server.failure == "stale":
+                reply["capture_time"] = 0
+            if self.server.failure == "rejected":
+                reply.update(status="rejected", reason="command unavailable")
+            self.send(reply)
 
 
 @pytest.fixture
-def gateway(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Gym, tuple[str, int]]]:
-    gym = Gym()
-    monkeypatch.setattr(SkalaGym, "_request", lambda _, *args: gym.request(*args))
-    parameters = {
-        "maximum_linear_speed_m_s": 0.25,
-        "maximum_angular_speed_rad_s": 0.8,
-        "lidar_rate_hz": 5,
-        "lidar_min_range_m": 0.15,
-        "lidar_max_range_m": 12,
-    }
-    geometry = {
-        "track_bounds": {
-            "left_track": {"origin_m": [0, 0.143, 0]},
-            "right_track": {"origin_m": [0, -0.143, 0]},
-        }
-    }
-    with Gateway(
-        ("127.0.0.1", 0), "http://localhost:1234", parameters, geometry
-    ) as server:
+def endpoint() -> Iterator[Endpoint]:
+    with Endpoint() as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            yield gym, server.server_address
+            yield server
         finally:
             server.shutdown()
             thread.join()
 
 
-def test_exclusive_bounded_session(gateway: tuple[Gym, tuple[str, int]]) -> None:
-    gym, address = gateway
-    body = BoundedBodySession(*address)
+def test_client_discovers_and_pairs_feedback(endpoint: Endpoint) -> None:
+    body = BoundedBodySession(*endpoint.server_address)
     try:
-        with pytest.raises(BodyUnavailable, match="not granted") as error:
-            BoundedBodySession(*address)
-        assert error.value.status == "busy"
+        assert body.describe() == MANIFEST
         current = body.observe()
-        with pytest.raises(BodyUnavailable, match="coupled drive bounds"):
-            body.execute({"track_pulse": [-0.3, 0.3, 0.6]})
         with pytest.raises(ValueError, match="finite"):
-            body.execute({"track_pulse": [float("nan"), 0, 0.6]})
-        assert gym.commands == []
-        outcome = body.execute({"track_pulse": [0.1, 0.1, 0.6]})
+            body.execute({"pulse": [float("nan")]})
+        assert len(endpoint.requests) == 1
+        outcome = body.execute({"pulse": [0.5]})
         assert current["capture_time"] < outcome["before"]["capture_time"]
         assert outcome["before"]["capture_time"] < outcome["capture_time"]
         assert outcome["settled"] is True
-        assert set(outcome["observation"]) == {"range_scan"}
-        assert set(outcome["before"]["observation"]) == {"range_scan"}
-        assert "pose" not in outcome and "scenario" not in outcome
-        assert len(gym.commands) == 1
+        assert outcome["before"]["observation"] == {"sample": [1.0]}
+        assert outcome["observation"] == {"sample": [1.5]}
+        assert endpoint.requests[-1]["pulse"] == [0.5]
     finally:
         body.close()
-    assert gym.stopped.wait(2)
 
 
-def test_bad_feedback_releases_session_without_replaying(
-    gateway: tuple[Gym, tuple[str, int]],
+@pytest.mark.parametrize("failure", ["stale", "mismatch", "eof"])
+def test_uncertain_result_closes_without_replay(
+    endpoint: Endpoint, failure: str
 ) -> None:
-    gym, address = gateway
-    body = BoundedBodySession(*address)
+    body = BoundedBodySession(*endpoint.server_address)
     try:
-        gym.stale = True
-        with pytest.raises(BodyUnavailable, match="invalid range observation"):
-            body.execute({"track_pulse": [0.1, 0.1, 0.6]})
-        with pytest.raises(BodyUnavailable, match="session has ended"):
-            body.execute({"track_pulse": [0.1, 0.1, 0.6]})
-        assert gym.commands == []
-    finally:
-        body.close()
-    assert gym.stopped.wait(2)
-
-
-def test_command_with_lost_feedback_is_never_replayed(
-    gateway: tuple[Gym, tuple[str, int]],
-) -> None:
-    gym, address = gateway
-    body = BoundedBodySession(*address)
-    try:
-        gym.lose_feedback = True
+        body.observe()
+        endpoint.failure = failure
         with pytest.raises(BodyUnavailable):
-            body.execute({"track_pulse": [0.1, 0.1, 0.6]})
+            body.execute({"pulse": [0.5]})
         with pytest.raises(BodyUnavailable, match="session has ended"):
-            body.execute({"track_pulse": [0.1, 0.1, 0.6]})
-        assert len(gym.commands) == 1
+            body.execute({"pulse": [0.5]})
+        assert len(endpoint.requests) == 2
     finally:
         body.close()
-    assert gym.stopped.wait(2)
+
+
+def test_rejected_command_keeps_session_available(endpoint: Endpoint) -> None:
+    body = BoundedBodySession(*endpoint.server_address)
+    try:
+        endpoint.failure = "rejected"
+        with pytest.raises(BodyUnavailable, match="command unavailable"):
+            body.execute({"pulse": [0.5]})
+        endpoint.failure = ""
+        assert body.observe()["capture_time"] == 4
+    finally:
+        body.close()
