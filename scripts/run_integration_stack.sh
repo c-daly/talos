@@ -66,6 +66,17 @@ container_id() {
   echo "$id"
 }
 
+published_port() {
+  local endpoint port
+  endpoint=$($COMPOSE_CMD -f "$COMPOSE_FILE" port "$1" "$2") || return 1
+  port="${endpoint##*:}"
+  if [[ ! "$port" =~ ^[0-9]{1,5}$ ]] || (( 10#$port < 1 || 10#$port > 65535 )); then
+    error "Invalid published port for $1:$2"
+    return 1
+  fi
+  printf '%s\n' "$port"
+}
+
 container_display_name() {
   local container=$1
   local name=""
@@ -181,12 +192,15 @@ for service in "${SERVICES[@]}"; do
   fi
 done
 
-export NEO4J_URI=${NEO4J_URI:-"bolt://localhost:${NEO4J_BOLT_PORT_DEFAULT}"}
+NEO4J_BOLT_PORT=${NEO4J_BOLT_PORT:-$(published_port neo4j 7687)}
+MILVUS_PORT=${MILVUS_PORT:-$(published_port milvus 19530)}
+MILVUS_METRICS_PORT=${MILVUS_METRICS_PORT:-$(published_port milvus 9091)}
+export NEO4J_URI=${NEO4J_URI:-"bolt://localhost:${NEO4J_BOLT_PORT}"}
 export NEO4J_USER=${NEO4J_USER:-"neo4j"}
 export NEO4J_PASSWORD=${NEO4J_PASSWORD:-"logosdev"}
 export MILVUS_HOST=${MILVUS_HOST:-"localhost"}
-export MILVUS_PORT=${MILVUS_PORT:-"${MILVUS_PORT_DEFAULT}"}
-export MILVUS_HEALTHCHECK=${MILVUS_HEALTHCHECK:-"http://localhost:${MILVUS_METRICS_PORT_DEFAULT}/healthz"}
+export NEO4J_BOLT_PORT MILVUS_PORT MILVUS_METRICS_PORT
+export MILVUS_HEALTHCHECK=${MILVUS_HEALTHCHECK:-"http://localhost:${MILVUS_METRICS_PORT}/healthz"}
 
 if [[ "$RUN_TESTS" == "0" ]]; then
   info "RUN_TESTS=0 set; skipping pytest execution"

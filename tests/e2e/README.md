@@ -16,6 +16,12 @@ containers/
 
 The test stack is **generated from LOGOS** using the `render-test-stacks` command. This ensures consistency across all repos.
 
+The legacy `tests/e2e/stack/talos/` path links to `containers/` for existing
+commands. The default Compose project is now `talos-test`; if an older
+`talos` project is running, inspect and stop that project explicitly using
+`docker compose -p talos -f containers/docker-compose.test.yml ps -a` and then
+the same command with `down`.
+
 ### Services
 
 Talos requires:
