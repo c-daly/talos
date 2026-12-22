@@ -1,6 +1,8 @@
 from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
+import math
+from numbers import Real
 from typing import Any, Optional
 
 
@@ -119,6 +121,8 @@ def validate_command(spec: EntitySpec, cmd: dict[str, Any]) -> None:
             raise ValueError(f"{name}: shape expected {n}, got {vlen}")
         lo, hi = act.space.low, act.space.high
         for i, v in enumerate(value):
+            if isinstance(v, bool) or not isinstance(v, Real) or not math.isfinite(v):
+                raise ValueError(f"{name}[{i}]: expected a finite number")
             if lo is not None and v < lo[i]:
                 raise ValueError(f"{name}[{i}]={v} below bounds {lo[i]}")
             if hi is not None and v > hi[i]:
