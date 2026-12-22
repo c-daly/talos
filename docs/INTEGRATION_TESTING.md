@@ -1,13 +1,13 @@
 # Integration Testing with LOGOS Infrastructure
 
-Talos integration tests depend on Neo4j and Milvus. The stack configuration is
+Talos's native integration tests use Milvus and simulated body components. The stack configuration is
 **generated from LOGOS** using the `render-test-stacks` command, ensuring consistency
 across all repos.
 
 ## Stack Configuration
 
 The test stack files are located in `containers/`:
-- `docker-compose.test.yml` - Neo4j + Milvus services
+- `docker-compose.test.yml` - shared generated infrastructure for native and connected tests
 - `docker-compose.test.sophia.yml` - Optional Sophia stub service
 - `.env.test` - Environment variables for the stack
 - `STACK_VERSION` - fingerprint of the generated configuration
@@ -28,7 +28,7 @@ Talos uses the 57xxx host port range for its generated test stack.
 ```bash
 cd /home/fearsidhe/projects/LOGOS/talos
 ./scripts/run_integration_stack.sh                # starts stack + runs pytest -m integration -v
-./scripts/run_integration_stack.sh tests/integration/test_executor_neo4j.py -k grasp
+./scripts/run_integration_stack.sh tests/integration/test_milvus_comprehensive.py -k metadata
 ```
 
 Alternative (standard runner):
@@ -42,8 +42,8 @@ The helper:
 1. Checks the published test ports before starting services.
 2. Uses `docker compose ps -q` to locate the actual container IDs from
 	 `containers/docker-compose.test.yml` (override with `COMPOSE_FILE`).
-3. Polls health (Neo4j) or running state (Milvus) with log tailing on failure.
-4. Exports the expected `NEO4J_*` / `MILVUS_*` variables, then runs pytest.
+3. Waits for Milvus to become healthy, with log tailing on failure.
+4. Exports the expected `MILVUS_*` variables, then runs pytest.
 
 ### Environment Overrides
 
@@ -57,8 +57,7 @@ The helper:
 | `RUN_TESTS=0` | Start the stack (and optionally keep it up) without invoking pytest. |
 | `PYTEST_BIN` | Override the pytest command (default `poetry run pytest`). |
 | `TALOS_REPO_ROOT` | Override automatic detection of the repository root (used by tests and scripts). |
-| `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD` | Connection info passed to tests. |
-| `MILVUS_HOST`, `MILVUS_PORT` | Milvus connection info (defaults to `localhost`/`TALOS_PORTS.milvus_grpc`). |
+| `MILVUS_HOST`, `MILVUS_PORT` | Milvus connection info (defaults to `localhost` and the published test port). |
 
 Examples:
 
@@ -78,29 +77,29 @@ TALOS_TEST_MINIO_API_PORT=25900 TALOS_TEST_MINIO_CONSOLE_PORT=25901 ./scripts/ru
 
 ## Manual Workflow (Fallback)
 
-If you cannot use the helper, bring up the stack manually from the `logos` repo:
+To start the isolated native test stack manually from the Talos repo:
 
 ```bash
-cd /home/fearsidhe/projects/LOGOS/logos
-docker compose -f infra/docker-compose.hcg.dev.yml up -d neo4j milvus-standalone
-docker compose -f infra/docker-compose.hcg.dev.yml ps
+docker compose -f containers/docker-compose.test.yml up -d --wait milvus
+docker compose -f containers/docker-compose.test.yml ps
 ```
 
-Expected services:
-- `logos-hcg-neo4j` (Neo4j default container ports)
-- `logos-hcg-milvus` (Milvus default container ports)
+Milvus and its etcd and MinIO dependencies start together. To run a full
+connected stack, use the generated Compose file with the selected services and
+optional Sophia overlay.
 
 Then, from the Talos repository:
 
 ```bash
 # Run unit + integration tests
+export MILVUS_HOST=localhost
+export MILVUS_PORT=57530
 poetry run pytest
 
 # Only integration tests
 poetry run pytest -m integration
 
 # Targeted files
-poetry run pytest tests/integration/test_executor_neo4j.py -v
 poetry run pytest tests/integration/test_milvus_comprehensive.py -v
 poetry run pytest tests/integration/test_sensor_suite.py -v
 poetry run pytest tests/integration/test_e2e_scenario.py -v
@@ -108,18 +107,15 @@ poetry run pytest tests/integration/test_e2e_scenario.py -v
 
 ## Test Behavior & Coverage
 
-- Tests marked `@pytest.mark.integration` automatically skip when services are unavailable.
-- Default environment variables (from `containers/.env.test`):
+- Milvus-dependent integration tests skip when the service is unavailable. Local sensor and actuator integration tests can run independently.
+- Example host test environment (the generated `.env.test` uses internal service addresses):
 
 	```bash
-	export NEO4J_URI="bolt://localhost:<TALOS_PORTS.neo4j_bolt>"
-	export NEO4J_USER="neo4j"
-	export NEO4J_PASSWORD="logosdev"
 	export MILVUS_HOST="localhost"
-	export MILVUS_PORT="<TALOS_PORTS.milvus_grpc>"
+	export MILVUS_PORT="57530"
 	```
 
-- CI enforces **95%** coverage:
+- CI enforces **60%** coverage:
 
 	```bash
 	poetry run pytest --cov=talos --cov-report=term-missing --cov-report=xml
@@ -144,22 +140,15 @@ poetry run python infra/scripts/copy_test_stacks.py --repo talos
 
 ### Script exits early
 
-- Port conflicts: the helper prints a warning. Stop the conflicting process or set
-	`REUSE_EXISTING_STACK=1` if you intentionally started a custom stack.
+- Port conflicts: choose available `TALOS_TEST_*_PORT` overrides or set
+	`REUSE_EXISTING_STACK=1` if you intentionally started a custom test stack.
 - Health timeout: inspect the streamed logs printed by the script, then rerun.
-
-### Tests Skip: "Neo4j not available"
-
-```bash
-docker ps | grep neo4j
-docker exec talos-test-neo4j cypher-shell -u neo4j -p logosdev "RETURN 1;"
-```
 
 ### Tests Skip: "Milvus not available"
 
 ```bash
 docker ps | grep milvus
-nc -zv localhost <TALOS_PORTS.milvus_grpc>
+nc -zv localhost 57530
 ```
 
 ### Clean Slate
@@ -167,7 +156,7 @@ nc -zv localhost <TALOS_PORTS.milvus_grpc>
 ```bash
 cd /path/to/talos
 docker compose -f containers/docker-compose.test.yml down -v
-docker compose -f containers/docker-compose.test.yml up -d
+docker compose -f containers/docker-compose.test.yml up -d milvus
 ```
 
 ## CI/CD

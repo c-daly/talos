@@ -25,6 +25,8 @@ import numpy as np
 import pytest
 from logos_config.ports import get_repo_ports
 
+pytestmark = pytest.mark.integration
+
 # Conditional imports for optional dependencies
 try:
     from pymilvus import (  # type: ignore[import-untyped]
