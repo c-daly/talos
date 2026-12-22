@@ -1,4 +1,6 @@
 import threading
+from collections.abc import Iterator
+from typing import Any
 
 import pytest
 
@@ -7,26 +9,28 @@ from talos.embodiment.skala_gateway import Gateway, SkalaGym
 
 
 class Gym:
-    def __init__(self):
+    def __init__(self) -> None:
         self.running = False
         self.sequence = 0
         self.capture = 0.0
-        self.commands = []
+        self.commands: list[dict[str, Any]] = []
         self.stopped = threading.Event()
         self.stale = False
         self.lose_feedback = False
 
-    def request(self, path, data=None):
+    def request(self, path: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
         if path == "start":
             self.running = True
             self.sequence = 0
             return {"session": "private-token"}
         if path == "stop":
+            assert data is not None
             assert data["session"] == "private-token"
             self.running = False
             self.stopped.set()
             return {}
         if path == "action":
+            assert data is not None
             assert data["session"] == "private-token"
             assert data["sequence"] == self.sequence + 1
             self.commands.append(data)
@@ -50,7 +54,7 @@ class Gym:
 
 
 @pytest.fixture
-def gateway(monkeypatch):
+def gateway(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Gym, tuple[str, int]]]:
     gym = Gym()
     monkeypatch.setattr(SkalaGym, "_request", lambda _, *args: gym.request(*args))
     parameters = {
@@ -78,7 +82,7 @@ def gateway(monkeypatch):
             thread.join()
 
 
-def test_exclusive_bounded_session(gateway):
+def test_exclusive_bounded_session(gateway: tuple[Gym, tuple[str, int]]) -> None:
     gym, address = gateway
     body = BoundedBodySession(*address)
     try:
@@ -104,7 +108,9 @@ def test_exclusive_bounded_session(gateway):
     assert gym.stopped.wait(2)
 
 
-def test_bad_feedback_releases_session_without_replaying(gateway):
+def test_bad_feedback_releases_session_without_replaying(
+    gateway: tuple[Gym, tuple[str, int]],
+) -> None:
     gym, address = gateway
     body = BoundedBodySession(*address)
     try:
@@ -119,7 +125,9 @@ def test_bad_feedback_releases_session_without_replaying(gateway):
     assert gym.stopped.wait(2)
 
 
-def test_command_with_lost_feedback_is_never_replayed(gateway):
+def test_command_with_lost_feedback_is_never_replayed(
+    gateway: tuple[Gym, tuple[str, int]],
+) -> None:
     gym, address = gateway
     body = BoundedBodySession(*address)
     try:

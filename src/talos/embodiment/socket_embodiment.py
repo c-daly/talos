@@ -2,7 +2,7 @@ from __future__ import annotations
 import json
 import socket
 import threading
-from typing import Any, Optional
+from typing import Any, Optional, TextIO
 from talos.embodiment.spec import EntitySpec, StepResult, validate_command
 
 
@@ -17,20 +17,41 @@ class SocketEmbodiment:
         self._latest = StepResult(obs={}, sim_time=0.0)
         self._lock = threading.Lock()
         self._stop = threading.Event()
-        self._rf: Any = None
+        self._rf: TextIO | None = None
+        self._thread: threading.Thread | None = None
+        self._failure: Exception | None = None
 
     def connect(self) -> None:
-        self._sock = socket.create_connection((self._host, self._port), self._timeout)
-        self._rf = self._sock.makefile("r", encoding="utf-8")
-        manifest = json.loads(self._rf.readline())
-        if manifest.get("type") != "manifest":
-            raise ValueError("first line must be the manifest")
-        self._spec = EntitySpec.from_manifest(manifest)
-        threading.Thread(target=self._reader, daemon=True).start()
-
-    def _reader(self) -> None:
+        if self._sock is not None:
+            raise RuntimeError("body is already connected")
+        self._stop.clear()
+        self._failure = None
+        self._spec = None
+        self._latest = StepResult(obs={}, sim_time=0.0)
         try:
-            for line in self._rf:  # blocks per line; ends when socket closes
+            self._sock = socket.create_connection(
+                (self._host, self._port), self._timeout
+            )
+            self._rf = self._sock.makefile("r", encoding="utf-8")
+            manifest = json.loads(self._rf.readline())
+            if not isinstance(manifest, dict) or manifest.get("type") != "manifest":
+                raise ValueError("first line must be the manifest")
+            self._spec = EntitySpec.from_manifest(manifest)
+            # A paused realtime body can remain silent beyond the initial handshake.
+            self._sock.settimeout(None)
+            thread = threading.Thread(
+                target=self._reader, args=(self._rf,), daemon=True
+            )
+            thread.start()
+            self._thread = thread
+        except Exception:
+            self.close()
+            raise
+
+    def _reader(self, reader: TextIO) -> None:
+        failure: Exception = EOFError("body stream closed")
+        try:
+            for line in reader:  # blocks per line; ends when socket closes
                 if self._stop.is_set():
                     break
                 line = line.strip()
@@ -45,8 +66,12 @@ class SocketEmbodiment:
                         self._latest = StepResult(
                             obs=obs, sim_time=float(msg["sim_time"])
                         )
-        except (OSError, ValueError):
-            pass  # socket closed / torn-down mid-read during close()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            failure = exc
+        finally:
+            with self._lock:
+                if not self._stop.is_set():
+                    self._failure = failure
 
     def describe(self) -> EntitySpec:
         if self._spec is None:
@@ -55,20 +80,34 @@ class SocketEmbodiment:
 
     def read(self) -> StepResult:
         with self._lock:
+            if self._failure is not None:
+                raise RuntimeError("body observation stream ended") from self._failure
             return self._latest
 
     def command(self, cmd: dict[str, Any]) -> None:
         if self._spec is None or self._sock is None:
             raise RuntimeError("call connect() first")
+        with self._lock:
+            if self._failure is not None:
+                raise RuntimeError("body observation stream ended") from self._failure
         validate_command(self._spec, cmd)
         payload = {"type": "cmd", "entity_id": self._spec.entity_id, **cmd}
         self._sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
 
     def close(self) -> None:
         self._stop.set()
-        if self._sock is not None:
+        sock, self._sock = self._sock, None
+        if sock is not None:
             try:
-                self._sock.shutdown(socket.SHUT_RDWR)
+                sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-            self._sock.close()
+            if self._thread is not None:
+                self._thread.join()
+                self._thread = None
+            try:
+                if self._rf is not None:
+                    self._rf.close()
+                    self._rf = None
+            finally:
+                sock.close()

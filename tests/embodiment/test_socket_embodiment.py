@@ -2,6 +2,8 @@ import json
 import socket
 import threading
 import time
+from typing import Any
+import pytest
 from talos.embodiment.socket_embodiment import SocketEmbodiment
 
 MANIFEST_LINE = (
@@ -44,16 +46,16 @@ MANIFEST_LINE = (
 class FakeSim:
     """Minimal Unity stand-in: sends manifest + one obs, records received cmds."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.srv.bind(("127.0.0.1", 0))
         self.srv.listen(1)
         self.port = self.srv.getsockname()[1]
-        self.received: list[dict] = []
+        self.received: list[dict[str, Any]] = []
         threading.Thread(target=self._serve, daemon=True).start()
 
-    def _serve(self):
+    def _serve(self) -> None:
         conn, _ = self.srv.accept()
         conn.sendall(MANIFEST_LINE.encode())
         conn.sendall(
@@ -81,7 +83,7 @@ class FakeSim:
                     self.received.append(json.loads(line))
 
 
-def test_describe_and_read():
+def test_describe_and_read() -> None:
     sim = FakeSim()
     emb = SocketEmbodiment("127.0.0.1", sim.port)
     emb.connect()
@@ -101,7 +103,7 @@ def test_describe_and_read():
         sim.srv.close()
 
 
-def test_command_validates_then_sends():
+def test_command_validates_then_sends() -> None:
     sim = FakeSim()
     emb = SocketEmbodiment("127.0.0.1", sim.port)
     emb.connect()
@@ -125,7 +127,7 @@ def test_command_validates_then_sends():
         sim.srv.close()
 
 
-def test_obs_line_split_across_packets():
+def test_obs_line_split_across_packets() -> None:
     """A JSON obs message split across two TCP sends must still parse as one line."""
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -142,7 +144,7 @@ def test_obs_line_split_across_packets():
         }
     )
 
-    def _serve():
+    def _serve() -> None:
         conn, _ = srv.accept()
         conn.sendall(MANIFEST_LINE.encode())
         split = len(obs_line) // 2
@@ -165,3 +167,70 @@ def test_obs_line_split_across_packets():
     finally:
         emb.close()
         srv.close()
+
+
+def test_paused_stream_resumes_and_unexpected_eof_is_visible() -> None:
+    with socket.socket() as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        resume = threading.Event()
+        disconnect = threading.Event()
+
+        def serve() -> None:
+            conn, _ = srv.accept()
+            with conn:
+                conn.sendall(MANIFEST_LINE.encode())
+                assert resume.wait(3)
+                conn.sendall(b'{"type":"obs","sim_time":2,"odom":[0,0,0,0,0,0]}\n')
+                assert disconnect.wait(3)
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        emb = SocketEmbodiment("127.0.0.1", srv.getsockname()[1], connect_timeout=0.1)
+        emb.connect()
+        try:
+            time.sleep(0.2)
+            resume.set()
+            deadline = time.monotonic() + 2
+            while emb.read().sim_time != 2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert emb.read().sim_time == 2
+            disconnect.set()
+            thread.join(2)
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                try:
+                    emb.read()
+                except RuntimeError:
+                    break
+                time.sleep(0.01)
+            with pytest.raises(RuntimeError, match="stream ended"):
+                emb.read()
+        finally:
+            resume.set()
+            disconnect.set()
+            emb.close()
+            thread.join(2)
+
+
+def test_bad_manifest_closes_connection() -> None:
+    with socket.socket() as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        closed = threading.Event()
+
+        def serve() -> None:
+            conn, _ = srv.accept()
+            with conn:
+                conn.sendall(b'{"type":"invalid"}\n')
+                conn.settimeout(2)
+                if conn.recv(1) == b"":
+                    closed.set()
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        emb = SocketEmbodiment("127.0.0.1", srv.getsockname()[1])
+        with pytest.raises(ValueError, match="manifest"):
+            emb.connect()
+        assert closed.wait(2)
+        thread.join(2)

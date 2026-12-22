@@ -1,4 +1,5 @@
 import pytest
+from typing import Any
 from talos.embodiment.spec import EntitySpec, Clock, Tier, validate_command
 
 MANIFEST = {
@@ -33,7 +34,7 @@ MANIFEST = {
 }
 
 
-def test_from_manifest_parses_specs():
+def test_from_manifest_parses_specs() -> None:
     spec = EntitySpec.from_manifest(MANIFEST)
     assert spec.entity_id == "creature-0"
     assert spec.clock is Clock.REALTIME
@@ -44,7 +45,7 @@ def test_from_manifest_parses_specs():
     assert act.space.low == (0.0, -1.5)
 
 
-def test_validate_command_accepts_in_bounds():
+def test_validate_command_accepts_in_bounds() -> None:
     spec = EntitySpec.from_manifest(MANIFEST)
     validate_command(spec, {"cmd_vel": [1.0, 0.5]})  # no raise
 
@@ -58,7 +59,7 @@ def test_validate_command_accepts_in_bounds():
         ({"cmd_vel": [1.0, -9.0]}, "bounds"),
     ],
 )
-def test_validate_command_rejects(cmd, msg):
+def test_validate_command_rejects(cmd: dict[str, Any], msg: str) -> None:
     spec = EntitySpec.from_manifest(MANIFEST)
     with pytest.raises(ValueError, match=msg):
         validate_command(spec, cmd)
