@@ -192,15 +192,25 @@ for service in "${SERVICES[@]}"; do
   fi
 done
 
-NEO4J_BOLT_PORT=${NEO4J_BOLT_PORT:-$(published_port neo4j 7687)}
+if [[ -z "${NEO4J_URI:-}" ]]; then
+  NEO4J_BOLT_PORT=${NEO4J_BOLT_PORT:-$(published_port neo4j 7687)}
+  export NEO4J_BOLT_PORT
+  export NEO4J_URI="bolt://localhost:${NEO4J_BOLT_PORT}"
+fi
 MILVUS_PORT=${MILVUS_PORT:-$(published_port milvus 19530)}
-MILVUS_METRICS_PORT=${MILVUS_METRICS_PORT:-$(published_port milvus 9091)}
-export NEO4J_URI=${NEO4J_URI:-"bolt://localhost:${NEO4J_BOLT_PORT}"}
 export NEO4J_USER=${NEO4J_USER:-"neo4j"}
 export NEO4J_PASSWORD=${NEO4J_PASSWORD:-"logosdev"}
 export MILVUS_HOST=${MILVUS_HOST:-"localhost"}
-export NEO4J_BOLT_PORT MILVUS_PORT MILVUS_METRICS_PORT
-export MILVUS_HEALTHCHECK=${MILVUS_HEALTHCHECK:-"http://localhost:${MILVUS_METRICS_PORT}/healthz"}
+export MILVUS_PORT
+# Readiness is already checked inside the container. A custom stack may omit
+# the published HTTP health port or supply its own health URL.
+if [[ -z "${MILVUS_HEALTHCHECK:-}" ]]; then
+  MILVUS_METRICS_PORT=${MILVUS_METRICS_PORT:-$(published_port milvus 9091 2>/dev/null || true)}
+  if [[ -n "$MILVUS_METRICS_PORT" ]]; then
+    export MILVUS_METRICS_PORT
+    export MILVUS_HEALTHCHECK="http://${MILVUS_HOST}:${MILVUS_METRICS_PORT}/healthz"
+  fi
+fi
 
 if [[ "$RUN_TESTS" == "0" ]]; then
   info "RUN_TESTS=0 set; skipping pytest execution"
