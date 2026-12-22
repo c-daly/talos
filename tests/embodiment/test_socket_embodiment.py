@@ -234,3 +234,37 @@ def test_bad_manifest_closes_connection() -> None:
             emb.connect()
         assert closed.wait(2)
         thread.join(2)
+
+
+def test_stalled_body_command_has_independent_timeout() -> None:
+    manifest = json.loads(MANIFEST_LINE)
+    manifest["actuators"][0].update(shape=[100000], low=None, high=None)
+    with socket.socket() as srv:
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        finish = threading.Event()
+
+        def serve() -> None:
+            conn, _ = srv.accept()
+            with conn:
+                conn.sendall((json.dumps(manifest) + "\n").encode())
+                assert finish.wait(3)
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        emb = SocketEmbodiment("127.0.0.1", srv.getsockname()[1], connect_timeout=0.2)
+        try:
+            emb.connect()
+            assert emb._sock is not None
+            emb._sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+            start = time.monotonic()
+            with pytest.raises(TimeoutError, match="command timed out"):
+                emb.command({"cmd_vel": [0.25] * 100000})
+            assert time.monotonic() - start < 2
+            with pytest.raises(RuntimeError, match="stream ended"):
+                emb.read()
+        finally:
+            finish.set()
+            emb.close()
+            thread.join(2)
