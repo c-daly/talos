@@ -7,7 +7,7 @@ if [[ -n "${TALOS_REPO_ROOT:-}" ]]; then
 else
   REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 fi
-DEFAULT_COMPOSE_FILE="$REPO_ROOT/tests/e2e/stack/talos/docker-compose.test.yml"
+DEFAULT_COMPOSE_FILE="$REPO_ROOT/containers/docker-compose.test.yml"
 COMPOSE_CMD=${COMPOSE_CMD:-"docker compose"}
 COMPOSE_FILE=${COMPOSE_FILE:-"$DEFAULT_COMPOSE_FILE"}
 HEALTH_TIMEOUT=${HEALTH_TIMEOUT:-180}
@@ -32,19 +32,12 @@ error() {
   echo "[error] $1" >&2
 }
 
-resolve_default_ports() {
-  python - <<'PY'
-from logos_config.ports import get_repo_ports
-
-ports = get_repo_ports("talos")
-print(f"NEO4J_HTTP_PORT_DEFAULT={ports.neo4j_http}")
-print(f"NEO4J_BOLT_PORT_DEFAULT={ports.neo4j_bolt}")
-print(f"MILVUS_PORT_DEFAULT={ports.milvus_grpc}")
-print(f"MILVUS_METRICS_PORT_DEFAULT={ports.milvus_metrics}")
-PY
-}
-
-eval "$(resolve_default_ports)"
+# Published test ports. Explicit environment values are supported when using
+# COMPOSE_FILE to select a different stack.
+NEO4J_HTTP_PORT_DEFAULT=${TALOS_TEST_NEO4J_HTTP_PORT:-${NEO4J_HTTP_PORT:-57474}}
+NEO4J_BOLT_PORT_DEFAULT=${TALOS_TEST_NEO4J_BOLT_PORT:-${NEO4J_BOLT_PORT:-57687}}
+MILVUS_PORT_DEFAULT=${TALOS_TEST_MILVUS_PORT:-${MILVUS_PORT:-57530}}
+MILVUS_METRICS_PORT_DEFAULT=${TALOS_TEST_MILVUS_METRICS_PORT:-${MILVUS_METRICS_PORT:-57091}}
 PORTS_TO_CHECK=(
   "${NEO4J_HTTP_PORT_DEFAULT}:Neo4j HTTP"
   "${NEO4J_BOLT_PORT_DEFAULT}:Neo4j Bolt"
@@ -193,6 +186,7 @@ export NEO4J_USER=${NEO4J_USER:-"neo4j"}
 export NEO4J_PASSWORD=${NEO4J_PASSWORD:-"logosdev"}
 export MILVUS_HOST=${MILVUS_HOST:-"localhost"}
 export MILVUS_PORT=${MILVUS_PORT:-"${MILVUS_PORT_DEFAULT}"}
+export MILVUS_HEALTHCHECK=${MILVUS_HEALTHCHECK:-"http://localhost:${MILVUS_METRICS_PORT_DEFAULT}/healthz"}
 
 if [[ "$RUN_TESTS" == "0" ]]; then
   info "RUN_TESTS=0 set; skipping pytest execution"

@@ -5,14 +5,11 @@ This directory contains Talos's end-to-end (e2e) integration tests and their sup
 ## Directory Structure
 
 ```
-tests/e2e/
-├── README.md           # This file
-└── stack/
-    └── talos/
-        ├── .env.test           # Environment variables for the stack
-        ├── STACK_VERSION       # Git commit hash of logos that generated these files
-        ├── docker-compose.test.yml  # Neo4j + Milvus test stack
-        └── docker-compose.test.sophia.yml  # Optional Sophia stub service
+containers/
+├── .env.test
+├── STACK_VERSION
+├── docker-compose.test.yml
+└── docker-compose.test.sophia.yml
 ```
 
 ## Stack Configuration
@@ -27,14 +24,14 @@ Talos requires:
 
 ### Port Allocation
 
-Talos uses the 57xxx port range to avoid conflicts; host values are sourced
-from `logos_config.TALOS_PORTS`.
-| Service | Host Port (from `logos_config`) | Container Port |
+Talos uses the 57xxx host port range for its generated test stack.
+| Service | Host Port | Container Port |
 |---------|----------------------------------|----------------|
-| Neo4j HTTP | `TALOS_PORTS.neo4j_http` | Neo4j default HTTP |
-| Neo4j Bolt | `TALOS_PORTS.neo4j_bolt` | Neo4j default Bolt |
-| Milvus gRPC | `TALOS_PORTS.milvus_grpc` | Milvus default gRPC |
-| Milvus Health | `TALOS_PORTS.milvus_metrics` | Milvus default health |
+| Neo4j HTTP | 57474 | 7474 |
+| Neo4j Bolt | 57687 | 7687 |
+| Milvus gRPC | 57530 | 19530 |
+| Milvus Health | 57091 | 9091 |
+| Redis | 6379 (override `TALOS_TEST_REDIS_PORT`) | 6379 |
 
 ## Running Integration Tests
 
@@ -69,10 +66,10 @@ If you need to update the stack configuration:
 ```bash
 # From the LOGOS repo
 cd /path/to/logos
-poetry run render-test-stacks --repo talos
+poetry run python infra/scripts/render_test_stacks.py --repo talos
 
 # Copy the generated files to talos
-cp tests/e2e/stack/talos/* /path/to/talos/tests/e2e/stack/talos/
+poetry run python infra/scripts/copy_test_stacks.py --repo talos
 ```
 
-The `STACK_VERSION` file contains the LOGOS commit hash used to generate the files.
+`STACK_VERSION` fingerprints the generated configuration.
