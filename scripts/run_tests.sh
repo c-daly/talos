@@ -29,47 +29,23 @@ NC='\033[0m'
 
 cd "${REPO_ROOT}"
 
-resolve_default_ports() {
-  python - <<'PY'
-from logos_config.ports import get_repo_ports
-
-ports = get_repo_ports("talos")
-print(f"NEO4J_HTTP_PORT_DEFAULT={ports.neo4j_http}")
-print(f"NEO4J_BOLT_PORT_DEFAULT={ports.neo4j_bolt}")
-print(f"MILVUS_PORT_DEFAULT={ports.milvus_grpc}")
-print(f"MILVUS_METRICS_PORT_DEFAULT={ports.milvus_metrics}")
-PY
-}
-
-eval "$(resolve_default_ports)"
-
-check_services() {
-  if ! curl -s "http://localhost:${NEO4J_HTTP_PORT_DEFAULT}/" >/dev/null 2>&1; then
-    return 1
-  fi
-  if ! curl -s "http://localhost:${MILVUS_METRICS_PORT_DEFAULT}/healthz" >/dev/null 2>&1; then
-    return 1
-  fi
-  return 0
-}
+COMPOSE_FILE="${COMPOSE_FILE:-${REPO_ROOT}/containers/docker-compose.test.yml}"
+export COMPOSE_FILE
 
 start_services() {
   RUN_TESTS=0 KEEP_STACK_RUNNING=1 "${SCRIPT_DIR}/run_integration_stack.sh"
 }
 
 stop_services() {
-  COMPOSE_FILE="${REPO_ROOT}/tests/e2e/stack/talos/docker-compose.test.yml" \
-    docker compose -f "${COMPOSE_FILE}" down
+  docker compose -f "${COMPOSE_FILE}" down
 }
 
 show_status() {
-  COMPOSE_FILE="${REPO_ROOT}/tests/e2e/stack/talos/docker-compose.test.yml" \
-    docker compose -f "${COMPOSE_FILE}" ps
+  docker compose -f "${COMPOSE_FILE}" ps
 }
 
 show_logs() {
-  COMPOSE_FILE="${REPO_ROOT}/tests/e2e/stack/talos/docker-compose.test.yml" \
-    docker compose -f "${COMPOSE_FILE}" logs --tail=200
+  docker compose -f "${COMPOSE_FILE}" logs --tail=200
 }
 
 run_unit() {
@@ -77,11 +53,7 @@ run_unit() {
 }
 
 run_integration() {
-  if ! check_services; then
-    echo -e "${YELLOW}Services not running. Starting them...${NC}"
-    start_services
-  fi
-  poetry run pytest tests/integration/ -v "$@"
+  KEEP_STACK_RUNNING=1 "${SCRIPT_DIR}/run_integration_stack.sh" tests/integration/ -v "$@"
 }
 
 run_e2e() {
@@ -90,11 +62,7 @@ run_e2e() {
 }
 
 run_all() {
-  if ! check_services; then
-    echo -e "${YELLOW}Services not running. Starting them...${NC}"
-    start_services
-  fi
-  poetry run pytest tests/ -v "$@"
+  KEEP_STACK_RUNNING=1 "${SCRIPT_DIR}/run_integration_stack.sh" tests/ -v "$@"
 }
 
 case "${1:-help}" in

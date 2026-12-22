@@ -7,7 +7,7 @@ if [[ -n "${TALOS_REPO_ROOT:-}" ]]; then
 else
   REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 fi
-DEFAULT_COMPOSE_FILE="$REPO_ROOT/tests/e2e/stack/talos/docker-compose.test.yml"
+DEFAULT_COMPOSE_FILE="$REPO_ROOT/containers/docker-compose.test.yml"
 COMPOSE_CMD=${COMPOSE_CMD:-"docker compose"}
 COMPOSE_FILE=${COMPOSE_FILE:-"$DEFAULT_COMPOSE_FILE"}
 HEALTH_TIMEOUT=${HEALTH_TIMEOUT:-180}
@@ -32,19 +32,12 @@ error() {
   echo "[error] $1" >&2
 }
 
-resolve_default_ports() {
-  python - <<'PY'
-from logos_config.ports import get_repo_ports
-
-ports = get_repo_ports("talos")
-print(f"NEO4J_HTTP_PORT_DEFAULT={ports.neo4j_http}")
-print(f"NEO4J_BOLT_PORT_DEFAULT={ports.neo4j_bolt}")
-print(f"MILVUS_PORT_DEFAULT={ports.milvus_grpc}")
-print(f"MILVUS_METRICS_PORT_DEFAULT={ports.milvus_metrics}")
-PY
-}
-
-eval "$(resolve_default_ports)"
+# Published test ports. Explicit environment values are supported when using
+# COMPOSE_FILE to select a different stack.
+NEO4J_HTTP_PORT_DEFAULT=${TALOS_TEST_NEO4J_HTTP_PORT:-${NEO4J_HTTP_PORT:-57474}}
+NEO4J_BOLT_PORT_DEFAULT=${TALOS_TEST_NEO4J_BOLT_PORT:-${NEO4J_BOLT_PORT:-57687}}
+MILVUS_PORT_DEFAULT=${TALOS_TEST_MILVUS_PORT:-${MILVUS_PORT:-57530}}
+MILVUS_METRICS_PORT_DEFAULT=${TALOS_TEST_MILVUS_METRICS_PORT:-${MILVUS_METRICS_PORT:-57091}}
 PORTS_TO_CHECK=(
   "${NEO4J_HTTP_PORT_DEFAULT}:Neo4j HTTP"
   "${NEO4J_BOLT_PORT_DEFAULT}:Neo4j Bolt"
@@ -71,6 +64,17 @@ container_id() {
   local id=""
   id=$($COMPOSE_CMD -f "$COMPOSE_FILE" ps -q "$service" 2>/dev/null | head -n1 || true)
   echo "$id"
+}
+
+published_port() {
+  local endpoint port
+  endpoint=$($COMPOSE_CMD -f "$COMPOSE_FILE" port "$1" "$2") || return 1
+  port="${endpoint##*:}"
+  if [[ ! "$port" =~ ^[0-9]{1,5}$ ]] || (( 10#$port < 1 || 10#$port > 65535 )); then
+    error "Invalid published port for $1:$2"
+    return 1
+  fi
+  printf '%s\n' "$port"
 }
 
 container_display_name() {
@@ -188,11 +192,25 @@ for service in "${SERVICES[@]}"; do
   fi
 done
 
-export NEO4J_URI=${NEO4J_URI:-"bolt://localhost:${NEO4J_BOLT_PORT_DEFAULT}"}
+if [[ -z "${NEO4J_URI:-}" ]]; then
+  NEO4J_BOLT_PORT=${NEO4J_BOLT_PORT:-$(published_port neo4j 7687)}
+  export NEO4J_BOLT_PORT
+  export NEO4J_URI="bolt://localhost:${NEO4J_BOLT_PORT}"
+fi
+MILVUS_PORT=${MILVUS_PORT:-$(published_port milvus 19530)}
 export NEO4J_USER=${NEO4J_USER:-"neo4j"}
 export NEO4J_PASSWORD=${NEO4J_PASSWORD:-"logosdev"}
 export MILVUS_HOST=${MILVUS_HOST:-"localhost"}
-export MILVUS_PORT=${MILVUS_PORT:-"${MILVUS_PORT_DEFAULT}"}
+export MILVUS_PORT
+# Readiness is already checked inside the container. A custom stack may omit
+# the published HTTP health port or supply its own health URL.
+if [[ -z "${MILVUS_HEALTHCHECK:-}" ]]; then
+  MILVUS_METRICS_PORT=${MILVUS_METRICS_PORT:-$(published_port milvus 9091 2>/dev/null || true)}
+  if [[ -n "$MILVUS_METRICS_PORT" ]]; then
+    export MILVUS_METRICS_PORT
+    export MILVUS_HEALTHCHECK="http://${MILVUS_HOST}:${MILVUS_METRICS_PORT}/healthz"
+  fi
+fi
 
 if [[ "$RUN_TESTS" == "0" ]]; then
   info "RUN_TESTS=0 set; skipping pytest execution"

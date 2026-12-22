@@ -6,22 +6,22 @@ across all repos.
 
 ## Stack Configuration
 
-The test stack files are located in `tests/e2e/stack/talos/`:
+The test stack files are located in `containers/`:
 - `docker-compose.test.yml` - Neo4j + Milvus services
 - `docker-compose.test.sophia.yml` - Optional Sophia stub service
 - `.env.test` - Environment variables for the stack
-- `STACK_VERSION` - Git commit hash of logos that generated these files
+- `STACK_VERSION` - fingerprint of the generated configuration
 
 ### Port Allocation
 
-Talos uses the 57xxx port range to avoid conflicts; host values are sourced
-from `logos_config.TALOS_PORTS`.
-| Service | Host Port (from `logos_config`) | Container Port |
+Talos uses the 57xxx host port range for its generated test stack.
+| Service | Host Port | Container Port |
 |---------|----------------------------------|----------------|
-| Neo4j HTTP | `TALOS_PORTS.neo4j_http` | Neo4j default HTTP |
-| Neo4j Bolt | `TALOS_PORTS.neo4j_bolt` | Neo4j default Bolt |
-| Milvus gRPC | `TALOS_PORTS.milvus_grpc` | Milvus default gRPC |
-| Milvus Health | `TALOS_PORTS.milvus_metrics` | Milvus default health |
+| Neo4j HTTP | 57474 | 7474 |
+| Neo4j Bolt | 57687 | 7687 |
+| Milvus gRPC | 57530 | 19530 |
+| Milvus Health | 57091 | 9091 |
+| Redis | 6379 (override `TALOS_TEST_REDIS_PORT`) | 6379 |
 
 ## Recommended Workflow: `scripts/run_integration_stack.sh`
 
@@ -39,9 +39,9 @@ Alternative (standard runner):
 
 The helper:
 
-1. Checks for port conflicts using `TALOS_PORTS` values before starting services.
+1. Checks the published test ports before starting services.
 2. Uses `docker compose ps -q` to locate the actual container IDs from
-	 `tests/e2e/stack/talos/docker-compose.test.yml` (override with `COMPOSE_FILE`).
+	 `containers/docker-compose.test.yml` (override with `COMPOSE_FILE`).
 3. Polls health (Neo4j) or running state (Milvus) with log tailing on failure.
 4. Exports the expected `NEO4J_*` / `MILVUS_*` variables, then runs pytest.
 
@@ -49,7 +49,7 @@ The helper:
 
 | Variable | Description |
 | --- | --- |
-| `COMPOSE_FILE` | Path to the compose file (defaults to `tests/e2e/stack/talos/docker-compose.test.yml`). |
+| `COMPOSE_FILE` | Path to the compose file (defaults to `containers/docker-compose.test.yml`). |
 | `COMPOSE_CMD` | Change the compose binary, e.g. `COMPOSE_CMD="docker compose --project-name talos-test"`. |
 | `HEALTH_TIMEOUT` | Seconds to wait for each service before failing (default 180). |
 | `REUSE_EXISTING_STACK=1` | Skip `docker compose up`; assumes the stack is already running. |
@@ -71,6 +71,9 @@ REUSE_EXISTING_STACK=1 ./scripts/run_integration_stack.sh tests/integration/test
 
 # Bring up services but skip pytest (useful for local dev shells)
 RUN_TESTS=0 KEEP_STACK_RUNNING=1 ./scripts/run_integration_stack.sh
+
+# Use different MinIO host ports if the defaults are unavailable
+TALOS_TEST_MINIO_API_PORT=25900 TALOS_TEST_MINIO_CONSOLE_PORT=25901 ./scripts/run_integration_stack.sh
 ```
 
 ## Manual Workflow (Fallback)
@@ -106,7 +109,7 @@ poetry run pytest tests/integration/test_e2e_scenario.py -v
 ## Test Behavior & Coverage
 
 - Tests marked `@pytest.mark.integration` automatically skip when services are unavailable.
-- Default environment variables (from `tests/e2e/stack/talos/.env.test`):
+- Default environment variables (from `containers/.env.test`):
 
 	```bash
 	export NEO4J_URI="bolt://localhost:<TALOS_PORTS.neo4j_bolt>"
@@ -129,13 +132,13 @@ If you need to update the stack configuration:
 ```bash
 # From the LOGOS repo
 cd /path/to/logos
-poetry run render-test-stacks --repo talos
+poetry run python infra/scripts/render_test_stacks.py --repo talos
 
 # Copy the generated files to talos
-cp tests/e2e/stack/talos/* /path/to/talos/tests/e2e/stack/talos/
+poetry run python infra/scripts/copy_test_stacks.py --repo talos
 ```
 
-The `STACK_VERSION` file contains the LOGOS commit hash used to generate the files.
+`STACK_VERSION` fingerprints the generated configuration.
 
 ## Troubleshooting
 
@@ -163,8 +166,8 @@ nc -zv localhost <TALOS_PORTS.milvus_grpc>
 
 ```bash
 cd /path/to/talos
-docker compose -f tests/e2e/stack/talos/docker-compose.test.yml down -v
-docker compose -f tests/e2e/stack/talos/docker-compose.test.yml up -d
+docker compose -f containers/docker-compose.test.yml down -v
+docker compose -f containers/docker-compose.test.yml up -d
 ```
 
 ## CI/CD

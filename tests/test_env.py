@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 from unittest import mock
 
+import pytest
 from logos_config.ports import TALOS_PORTS
 
 from talos import env
@@ -132,8 +133,10 @@ class TestGetNeo4jConfig:
         assert "user" in config
         assert "password" in config
 
-    def test_has_sensible_defaults(self) -> None:
+    def test_has_sensible_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Has sensible defaults when no env configured."""
+        for key in ("NEO4J_URI", "NEO4J_USER", "NEO4J_PASSWORD", "NEO4J_BOLT_PORT"):
+            monkeypatch.delenv(key, raising=False)
         config = env.get_neo4j_config(env={})
 
         assert config["uri"] == f"bolt://localhost:{TALOS_PORTS.neo4j_bolt}"
@@ -154,8 +157,15 @@ class TestGetMilvusConfig:
         assert "port" in config
         assert "healthcheck" in config
 
-    def test_has_sensible_defaults(self) -> None:
+    def test_has_sensible_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Has sensible defaults when no env configured."""
+        for key in (
+            "MILVUS_HOST",
+            "MILVUS_PORT",
+            "MILVUS_METRICS_PORT",
+            "MILVUS_HEALTHCHECK",
+        ):
+            monkeypatch.delenv(key, raising=False)
         config = env.get_milvus_config(env={})
 
         assert config["host"] == "localhost"

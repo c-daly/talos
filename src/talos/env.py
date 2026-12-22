@@ -28,7 +28,7 @@ def _default_env_path() -> Path:
         return Path(override)
     repo_root = get_repo_root()
     # Standard location for generated stack env file
-    candidate = repo_root / "tests" / "e2e" / "stack" / "talos" / ".env.test"
+    candidate = repo_root / "containers" / ".env.test"
     if candidate.exists():
         return candidate
     # Fallback to root .env.test (legacy location)
