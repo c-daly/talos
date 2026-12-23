@@ -7,10 +7,14 @@ import math
 import socket
 from typing import Any, cast
 
+from opentelemetry import trace
+from opentelemetry.trace import StatusCode
+
 from talos.embodiment.spec import EntitySpec, validate_command
 
 MAX_MESSAGE = 65536
 EXCHANGE = "bounded-v1"
+tracer = trace.get_tracer(__name__)
 
 
 class BodyUnavailable(RuntimeError):
@@ -65,6 +69,22 @@ class BoundedBodySession:
         return cast(dict[str, Any], json.loads(json.dumps(self._manifest)))
 
     def _exchange(self, kind: str, command: dict[str, Any]) -> dict[str, Any]:
+        with tracer.start_as_current_span(
+            "talos.body.exchange",
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
+            span.set_attribute("body.operation", kind)
+            try:
+                result = self._send_exchange(kind, command)
+            except BodyUnavailable as error:
+                span.set_status(StatusCode.ERROR, "BodyUnavailable")
+                span.set_attribute("body.status", error.status)
+                raise
+            span.set_attribute("body.request_id", result["request_id"])
+            return result
+
+    def _send_exchange(self, kind: str, command: dict[str, Any]) -> dict[str, Any]:
         if self._closed:
             raise BodyUnavailable("unavailable", "body session has ended")
         self._request += 1

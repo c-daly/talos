@@ -3,9 +3,13 @@
 from typing import Dict, Any, List, Tuple, cast
 import numpy as np
 import numpy.typing as npt
+from opentelemetry import trace
+from opentelemetry.trace import StatusCode
 from talos.sensors import SimulatedCamera, SimulatedDepth, SimulatedIMU
 from talos.actuators import SimulatedMotor, SimulatedGripper
 from talos.telemetry import TelemetryRecorder
+
+tracer = trace.get_tracer(__name__)
 
 
 class PickAndPlaceScenario:
@@ -223,6 +227,24 @@ class PickAndPlaceScenario:
         Returns:
             Tuple of (success, action_log)
         """
+        with tracer.start_as_current_span(
+            "talos.scenario.pick_and_place",
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
+            try:
+                outcome = self._execute_pick_and_place(object_name, target_location)
+            except Exception as error:
+                span.set_status(StatusCode.ERROR, type(error).__name__)
+                raise
+            span.set_attribute("talos.success", outcome[0])
+            if not outcome[0]:
+                span.set_status(StatusCode.ERROR, "incomplete")
+            return outcome
+
+    def _execute_pick_and_place(
+        self, object_name: str, target_location: str
+    ) -> Tuple[bool, List[str]]:
         actions: List[str] = []
 
         # Move to object

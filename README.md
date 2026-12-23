@@ -8,6 +8,29 @@ Talos provides hardware abstraction: simulated sensors (camera, depth, IMU) and 
 
 ## Quick Start
 
+### Telemetry
+
+Talos records actuator details in its bounded local `TelemetryRecorder`. When
+embedded in another LOGOS application, it emits actuator event counts and body
+execution spans through the process's existing OpenTelemetry providers.
+Standalone simulations can opt into Foundry's shared telemetry lifecycle:
+
+```python
+from talos import telemetry_session
+from talos.scenarios.pick_and_place import PickAndPlaceScenario
+
+with telemetry_session():
+    scenario = PickAndPlaceScenario()
+    success, actions = scenario.execute_pick_and_place("cup", "shelf")
+```
+
+The host endpoint defaults to `http://localhost:4317`, matching
+[logos-otel](https://github.com/c-daly/logos-otel). Set an empty
+`OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_SDK_DISABLED=true` for independent local
+execution. The session flushes telemetry at exit.
+
+### Installation and examples
+
 ```bash
 # Install
 poetry install
