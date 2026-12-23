@@ -1,0 +1,146 @@
+"""The bounded request/reply extension of the Talos body socket interface."""
+
+from __future__ import annotations
+
+import json
+import math
+import socket
+from typing import Any, cast
+
+from talos.embodiment.spec import EntitySpec, validate_command
+
+MAX_MESSAGE = 65536
+EXCHANGE = "bounded-v1"
+
+
+class BodyUnavailable(RuntimeError):
+    """A body command was rejected, interrupted or could not be observed."""
+
+    def __init__(self, status: str, reason: str) -> None:
+        super().__init__(reason)
+        self.status = status
+
+
+class BoundedBodySession:
+    """Discover and query a body that supports bounded command results.
+
+    The older realtime SocketEmbodiment stream is still supported independently.
+    A bounded exchange associates fresh feedback with one command. A timed-out
+    connection is closed rather than replaying a possibly executed command.
+    """
+
+    def __init__(self, host: str, port: int, timeout: float = 35.0) -> None:
+        self._socket = socket.create_connection((host, port), timeout)
+        self._reader = self._socket.makefile("rb")
+        self._closed = False
+        self._request = 0
+        self._last_capture = -math.inf
+        try:
+            self._manifest = self._receive()
+            if self._manifest.get("type") == "error":
+                raise BodyUnavailable(
+                    str(self._manifest.get("status", "unavailable")),
+                    "body session was not granted",
+                )
+            if (
+                self._manifest.get("type") != "manifest"
+                or self._manifest.get("exchange") != EXCHANGE
+            ):
+                raise BodyUnavailable("incompatible", "bounded exchange not offered")
+            self._spec = EntitySpec.from_manifest(self._manifest)
+        except Exception:
+            self.close()
+            raise
+
+    def _receive(self) -> dict[str, Any]:
+        raw = self._reader.readline(MAX_MESSAGE + 1)
+        if not raw or len(raw) > MAX_MESSAGE or not raw.endswith(b"\n"):
+            raise BodyUnavailable("unavailable", "incomplete body message")
+        value = json.loads(raw)
+        if not isinstance(value, dict):
+            raise BodyUnavailable("incompatible", "expected a body message")
+        return value
+
+    def describe(self) -> dict[str, Any]:
+        return cast(dict[str, Any], json.loads(json.dumps(self._manifest)))
+
+    def _exchange(self, kind: str, command: dict[str, Any]) -> dict[str, Any]:
+        if self._closed:
+            raise BodyUnavailable("unavailable", "body session has ended")
+        self._request += 1
+        request = {
+            **command,
+            "type": kind,
+            "entity_id": self._spec.entity_id,
+            "request_id": self._request,
+        }
+        try:
+            data = json.dumps(request, allow_nan=False).encode() + b"\n"
+            self._socket.sendall(data)
+            response = self._receive()
+            if (
+                response.get("type") != "result"
+                or response.get("entity_id") != self._spec.entity_id
+                or response.get("request_id") != self._request
+            ):
+                raise BodyUnavailable("uncertain", "mismatched body response")
+            status = response.get("status")
+            if status != "ok":
+                raise BodyUnavailable(
+                    str(status), str(response.get("reason", "rejected"))
+                )
+            before = self._observation(response["before"]) if kind == "cmd" else None
+            observation = self._observation(response)
+            result = {
+                **observation,
+                "request_id": self._request,
+                "settled": response.get("settled"),
+                "command_elapsed": response.get("command_elapsed"),
+            }
+            if before is not None:
+                result["before"] = before
+            return result
+        except BodyUnavailable as exc:
+            if exc.status != "rejected":
+                self.close()
+            raise
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.close()
+            raise BodyUnavailable("uncertain", "body exchange interrupted") from exc
+
+    def _observation(self, response: dict[str, Any]) -> dict[str, Any]:
+        raw = response["observation"]
+        if not isinstance(raw, dict):
+            raise ValueError("invalid observation")
+        captured = float(response["capture_time"])
+        body_time = float(response["body_time"])
+        if (
+            not math.isfinite(captured)
+            or not math.isfinite(body_time)
+            or not self._last_capture < captured <= body_time
+        ):
+            raise BodyUnavailable("uncertain", "body observation is stale")
+        sensors = {sensor.name for sensor in self._spec.sensors}
+        self._last_capture = captured
+        return {
+            "observation": {name: raw[name] for name in sensors if name in raw},
+            "capture_time": captured,
+            "body_time": body_time,
+        }
+
+    def observe(self) -> dict[str, Any]:
+        return self._exchange("observe", {})
+
+    def execute(self, command: dict[str, Any]) -> dict[str, Any]:
+        validate_command(self._spec, command)
+        return self._exchange("cmd", command)
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            try:
+                self._socket.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            self._reader.close()
+            self._socket.close()
