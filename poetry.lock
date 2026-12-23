@@ -484,7 +484,7 @@ files = [
 
 [[package]]
 name = "logos-foundry"
-version = "0.7.2"
+version = "0.7.6"
 description = "LOGOS Foundry - Canonical source of truth for Project LOGOS specifications, ontology, and infrastructure"
 optional = false
 python-versions = "^3.12"
@@ -502,13 +502,14 @@ opentelemetry-sdk = "^1.20.0"
 pydantic = "^2.0.0"
 pydantic-settings = "^2.0.0"
 redis = ">=5.0.0"
+setuptools = "<82"
 uvicorn = {version = "^0.32.0", extras = ["standard"]}
 
 [package.source]
 type = "git"
 url = "https://github.com/c-daly/logos.git"
-reference = "v0.7.2"
-resolved_reference = "7c50b3415eaf885637f2675081e417d745c35b3d"
+reference = "v0.7.6"
+resolved_reference = "e08f22b48162f918b97014e3876add3557828222"
 
 [[package]]
 name = "milvus-lite"
@@ -2067,4 +2068,4 @@ type = ["pytest-mypy"]
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.12"
-content-hash = "3bfec66ff3a86549b315b7d9fefcd17ca12d214fd76ff2271d92fb13e728e6e4"
+content-hash = "1bfb976a3785949dce4faf2e5d75b6ce4216d52796ed2a841115384a6eff99a5"
