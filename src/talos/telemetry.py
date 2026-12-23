@@ -1,9 +1,31 @@
 """Telemetry system for tracking actuator and sensor events."""
 
 from dataclasses import dataclass, field
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 from enum import Enum
+
+from logos_observability import flush_telemetry, setup_service_telemetry
+from opentelemetry import metrics, trace
+
+_actuator_events = metrics.get_meter(__name__).create_counter(
+    "talos.actuator.events", unit="{event}", description="Recorded actuator events"
+)
+
+
+@contextmanager
+def telemetry_session() -> Iterator[None]:
+    """Configure and flush telemetry for a standalone Talos execution.
+
+    When embedded in an application, use that application's existing providers.
+    """
+    setup_service_telemetry("talos")
+    try:
+        yield
+    finally:
+        flush_telemetry()
 
 
 class EventType(Enum):
@@ -84,6 +106,14 @@ class TelemetryRecorder:
         # Maintain max size by removing oldest events
         if len(self._events) > self.max_events:
             self._events = self._events[-self.max_events :]
+
+        # The bounded local recorder remains the source of detailed events.
+        # Export only the operation type and actuator label, never event data.
+        _actuator_events.add(1, {"event.type": event_type.value})
+        trace.get_current_span().add_event(
+            "talos.actuator.event",
+            {"event.type": event_type.value, "actuator.name": actuator_name},
+        )
 
     def get_events(
         self,
