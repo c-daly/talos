@@ -73,6 +73,7 @@ class Handler(socketserver.StreamRequestHandler):
             if self.server.failure == "stale":
                 reply["capture_time"] = 0
             if self.server.failure == "rejected":
+                reply.pop("before", None)
                 reply.update(status="rejected", reason="command unavailable")
             self.send({**reply, **self.server.overrides})
 
@@ -177,6 +178,8 @@ def test_command_before_and_after_share_the_manifest_identity(
         (False, {"body_id": "Skala"}),
         (False, {"body_id": None}),
         (True, {"entity_id": "wrong-session", "body_id": "Skala"}),
+        (True, {"status": "rejected", "before": {"body_id": "MIRA"}}),
+        (True, {"status": "rejected", "before": {"entity_id": "other-session"}}),
         (
             True,
             {
@@ -251,13 +254,27 @@ def test_uncertain_result_closes_without_replay(
         body.close()
 
 
-def test_rejected_command_keeps_session_available(endpoint: Endpoint) -> None:
+@pytest.mark.parametrize(
+    "named, overrides",
+    [
+        (False, {}),
+        (True, {}),
+        (True, {"before": {"body_id": "Skala", "entity_id": "body-session"}}),
+    ],
+)
+def test_rejected_command_keeps_session_available(
+    endpoint: Endpoint, named: bool, overrides: dict[str, Any]
+) -> None:
+    if named:
+        endpoint.manifest["body_id"] = "Skala"
     body = BoundedBodySession(*endpoint.server_address)
     try:
         endpoint.failure = "rejected"
+        endpoint.overrides = overrides
         with pytest.raises(BodyUnavailable, match="command unavailable"):
             body.execute({"pulse": [0.5]})
         endpoint.failure = ""
+        endpoint.overrides = {}
         assert body.observe()["capture_time"] == 4
     finally:
         body.close()

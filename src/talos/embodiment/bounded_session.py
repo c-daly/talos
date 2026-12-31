@@ -104,6 +104,8 @@ class BoundedBodySession:
             ):
                 raise BodyUnavailable("uncertain", "mismatched body response")
             self._check_identity(response)
+            if "before" in response:
+                self._check_identity(response["before"], nested=True)
             status = response.get("status")
             if status != "ok":
                 raise BodyUnavailable(
@@ -111,7 +113,6 @@ class BoundedBodySession:
                 )
             before = None
             if kind == "cmd":
-                self._check_identity(response["before"], nested=True)
                 before = self._observation(response["before"])
             observation = self._observation(response)
             result = {
