@@ -1,6 +1,7 @@
 """Test the client against an independently implemented wire endpoint."""
 
 from collections.abc import Iterator
+from contextlib import closing
 import json
 import socketserver
 import threading
@@ -28,6 +29,8 @@ MANIFEST = {
 class Endpoint(socketserver.TCPServer):
     def __init__(self) -> None:
         super().__init__(("127.0.0.1", 0), Handler)
+        self.manifest: dict[str, Any] = MANIFEST.copy()
+        self.overrides: dict[str, Any] = {}
         self.requests: list[dict[str, Any]] = []
         self.failure = ""
 
@@ -39,7 +42,7 @@ class Handler(socketserver.StreamRequestHandler):
         self.wfile.write(json.dumps(message).encode() + b"\n")
 
     def handle(self) -> None:
-        self.send(MANIFEST)
+        self.send(self.server.manifest)
         for line in self.rfile:
             request = json.loads(line)
             self.server.requests.append(request)
@@ -71,13 +74,15 @@ class Handler(socketserver.StreamRequestHandler):
                 reply["capture_time"] = 0
             if self.server.failure == "rejected":
                 reply.update(status="rejected", reason="command unavailable")
-            self.send(reply)
+            self.send({**reply, **self.server.overrides})
 
 
 @pytest.fixture
 def endpoint() -> Iterator[Endpoint]:
     with Endpoint() as server:
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(
+            target=server.serve_forever, args=(0.05,), daemon=True
+        )
         thread.start()
         try:
             yield server
@@ -91,6 +96,7 @@ def test_client_discovers_and_pairs_feedback(endpoint: Endpoint) -> None:
     try:
         assert body.describe() == MANIFEST
         current = body.observe()
+        assert "entity_id" not in current and "body_id" not in current
         with pytest.raises(ValueError, match="finite"):
             body.execute({"pulse": [float("nan")]})
         assert len(endpoint.requests) == 1
@@ -103,6 +109,129 @@ def test_client_discovers_and_pairs_feedback(endpoint: Endpoint) -> None:
         assert endpoint.requests[-1]["pulse"] == [0.5]
     finally:
         body.close()
+
+
+def test_sensor_only_session_retains_provenance_across_reconnect(
+    endpoint: Endpoint,
+) -> None:
+    endpoint.manifest.update(
+        body_id="MIRA",
+        time_basis="sim_seconds",
+        sensors=[
+            dict(
+                name="camera", dtype="uint8", shape=[1, 1, 3], frame="front", rate_hz=30
+            ),
+            dict(name="imu", dtype="float32", shape=[3], frame="base", rate_hz=100),
+            dict(name="lidar", dtype="float32", shape=[3], frame="top", rate_hz=10),
+        ],
+        actuators=[],
+    )
+    readings = {"camera": [[[0, 128, 255]]], "imu": [0.0, 0.0, 0.0]}
+    states = {"camera": "present", "imu": "quiet", "lidar": "unavailable"}
+    times = {"camera": 1.99, "imu": 2.0}
+    endpoint.overrides.update(
+        observation={**readings, "extra": [1]},
+        sensor_status={**states, "extra": "present"},
+        sensor_times={**times, "extra": 2.0},
+    )
+    with closing(BoundedBodySession(*endpoint.server_address)) as body:
+        assert body.describe() == endpoint.manifest
+        first = body.observe()
+        assert first["observation"] == readings
+        assert first["sensor_status"] == states
+        assert first["sensor_times"] == times
+        assert first["capture_time"] == 2.0
+        assert first["body_time"] == 2.05
+        with pytest.raises(ValueError, match="unknown actuator"):
+            body.execute({"pulse": [0.5]})
+    endpoint.manifest["entity_id"] = "next-session"
+    endpoint.overrides["body_id"] = "MIRA"
+    with closing(BoundedBodySession(*endpoint.server_address)) as body:
+        second = body.observe()
+    assert first["body_id"] == second["body_id"] == "MIRA"
+    assert first["entity_id"] == "body-session"
+    assert second["entity_id"] == "next-session"
+    assert endpoint.requests == [
+        {"type": "observe", "entity_id": session, "request_id": 1}
+        for session in ["body-session", "next-session"]
+    ]
+
+
+def test_command_before_and_after_share_the_manifest_identity(
+    endpoint: Endpoint,
+) -> None:
+    endpoint.manifest["body_id"] = "Skala"
+    endpoint.overrides["body_id"] = "Skala"
+    with closing(BoundedBodySession(*endpoint.server_address)) as body:
+        result = body.execute({"pulse": [0.5]})
+    for observation in (result["before"], result):
+        assert observation["body_id"] == "Skala"
+        assert observation["entity_id"] == "body-session"
+
+
+@pytest.mark.parametrize(
+    "identified, overrides",
+    [
+        (True, {"body_id": "skala"}),
+        (True, {"body_id": None}),
+        (False, {"body_id": "Skala"}),
+        (False, {"body_id": None}),
+        (True, {"entity_id": "wrong-session", "body_id": "Skala"}),
+        (
+            True,
+            {
+                "before": {
+                    "body_id": "MIRA",
+                    "capture_time": 1.0,
+                    "body_time": 1.05,
+                    "observation": {"sample": [1.0]},
+                }
+            },
+        ),
+    ],
+)
+def test_conflicting_identity_ends_the_session_without_replay(
+    endpoint: Endpoint, identified: bool, overrides: dict[str, Any]
+) -> None:
+    if identified:
+        endpoint.manifest["body_id"] = "Skala"
+    endpoint.overrides = overrides
+    with closing(BoundedBodySession(*endpoint.server_address)) as body:
+        with pytest.raises(BodyUnavailable) as error:
+            body.execute({"pulse": [0.5]})
+        assert error.value.status == "uncertain"
+        with pytest.raises(BodyUnavailable, match="session has ended"):
+            body.observe()
+    assert len(endpoint.requests) == 1
+
+
+@pytest.mark.parametrize("field", ["sensor_times", "sensor_status"])
+def test_malformed_metadata_cannot_silently_disappear(
+    endpoint: Endpoint, field: str
+) -> None:
+    endpoint.overrides[field] = ["sample"]
+    with closing(BoundedBodySession(*endpoint.server_address)) as body:
+        with pytest.raises(BodyUnavailable) as error:
+            body.observe()
+        assert error.value.status == "uncertain"
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [("capture_time", True), ("body_time", "2.05"), ("capture_time", 10**400)],
+    ids=["boolean", "string", "overflow"],
+)
+def test_named_session_requires_numeric_times(
+    endpoint: Endpoint, field: str, value: object
+) -> None:
+    endpoint.manifest["body_id"] = "MIRA"
+    endpoint.overrides[field] = value
+    with closing(BoundedBodySession(*endpoint.server_address)) as body:
+        with pytest.raises(BodyUnavailable) as error:
+            body.observe()
+        assert error.value.status == "uncertain"
+        with pytest.raises(BodyUnavailable, match="session has ended"):
+            body.observe()
 
 
 @pytest.mark.parametrize("failure", ["stale", "mismatch", "eof"])

@@ -63,6 +63,7 @@ class EntitySpec:
     clock: Clock
     sensors: tuple[SensorSpec, ...]
     actuators: tuple[ActuatorSpec, ...]
+    body_id: str | None = None
 
     def actuator(self, name: str) -> ActuatorSpec:
         for a in self.actuators:
@@ -72,8 +73,21 @@ class EntitySpec:
 
     @classmethod
     def from_manifest(cls, d: dict[str, Any]) -> "EntitySpec":
+        if "body_id" in d:
+            for field_name in ("body_id", "entity_id"):
+                value = d.get(field_name)
+                if (
+                    not isinstance(value, str)
+                    or not value
+                    or not value.isprintable()
+                    or value.strip() != value
+                ):
+                    raise ValueError(
+                        f"{field_name} must be a nonempty, unpadded printable name"
+                    )
         return cls(
             entity_id=d["entity_id"],
+            body_id=d.get("body_id"),
             kind=d["kind"],
             world_frame=d["world_frame"],
             clock=Clock(d["clock"]),
